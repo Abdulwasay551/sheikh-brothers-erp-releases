@@ -1,0 +1,70 @@
+# Builds Sheikh Brothers ERP from its private source and publishes the installer
+# here, with latest.json and its signature for the app's automatic updater.
+#
+# Start it from the source repo with scripts/release.ps1, or by hand:
+#   gh workflow run release.yml -R Abdulwasay551/sheikh-brothers-erp-releases -f tag=v0.3.0
+name: Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Version tag in the source repo, e.g. v0.3.0
+        required: true
+
+permissions:
+  contents: write
+
+concurrency: release
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - name: Get the source at the tag
+        uses: actions/checkout@v4
+        with:
+          repository: Abdulwasay551/sheikh-brothers-erp
+          ref: ${{ inputs.tag }}
+          ssh-key: ${{ secrets.SOURCE_DEPLOY_KEY }}
+          path: src
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: lts/*
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src/src-tauri -> target
+
+      - name: Version matches the tag
+        shell: pwsh
+        run: |
+          $v = (Get-Content src/src-tauri/tauri.conf.json -Raw | ConvertFrom-Json).version
+          if ("v$v" -ne "${{ inputs.tag }}") { throw "tauri.conf.json says $v but the tag is ${{ inputs.tag }}" }
+
+      - name: Tests
+        working-directory: src/src-tauri
+        run: cargo test --release --quiet
+
+      - uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          SB_SIGN_THUMBPRINT: ${{ secrets.SB_SIGN_THUMBPRINT }}
+        with:
+          projectPath: src
+          tauriScript: npx --yes @tauri-apps/cli@2
+          tagName: ${{ inputs.tag }}
+          releaseName: Sheikh Brothers ERP ${{ inputs.tag }}
+          releaseBody: |
+            **New computer:** download `Sheikh.Brothers.ERP_..._x64-setup.exe` below and run it. It needs no admin rights.
+
+            **Already installed:** the app finds this version by itself and asks before installing. Your data stays on your computer and is backed up first.
+          releaseDraft: false
+          prerelease: false
+          includeUpdaterJson: true
+          args: --bundles nsis
